@@ -1,0 +1,19 @@
+district,indicator,sensor,peak_r_rain_anom,optimal_rain_lag_months,peak_r_tmax_anom,peak_r_rain_diff1,model_adj_r2,climate_sensitivity_score
+Bahi,NDVI,Optical (S2),0,0,0,0,,0
+Bahi,EVI,Optical (S2),0,0,0,0,,0
+Bahi,NDRE,Optical (S2),0,0,0,0,,0
+Bahi,NDMI,Optical (S2),0,0,0,0,,0
+Bahi,MSI,Optical (S2),0,0,0,0,,0
+Bahi,RVI,Radar (S1),0,0,0,0,,0
+Bahi,VH_dB,Radar (S1),0,0,0,0,,0
+Bahi,VV_dB,Radar (S1),0,0,0,0,,0
+Bahi,VH_VV_dB,Radar (S1),0,0,0,0,,0
+Kondoa,NDVI,Optical (S2),0,0,0,0,,0
+Kondoa,EVI,Optical (S2),0,0,0,0,,0
+Kondoa,NDRE,Optical (S2),0,0,0,0,,0
+Kondoa,NDMI,Optical (S2),0,0,0,0,,0
+Kondoa,MSI,Optical (S2),0,0,0,0,,0
+Kondoa,RVI,Radar (S1),0,0,0,0,,0
+Kondoa,VH_dB,Radar (S1),0,0,0,0,,0
+Kondoa,VV_dB,Radar (S1),0,0,0,0,,0
+Kondoa,VH_VV_dB,Radar (S1),0,0,0,0,,0

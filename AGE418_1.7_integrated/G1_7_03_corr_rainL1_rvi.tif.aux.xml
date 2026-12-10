@@ -1,0 +1,13 @@
+<PAMDataset>
+  <PAMRasterBand band="1">
+    <Description>r_rainL1_rvi</Description>
+    <Metadata>
+      <MDI key="STATISTICS_APPROXIMATE">YES</MDI>
+      <MDI key="STATISTICS_MINIMUM">-0.71957594156265</MDI>
+      <MDI key="STATISTICS_MAXIMUM">0.74184268712997</MDI>
+      <MDI key="STATISTICS_MEAN">-0.016391482381223</MDI>
+      <MDI key="STATISTICS_STDDEV">0.23552708993025</MDI>
+      <MDI key="STATISTICS_VALID_PERCENT">36.21</MDI>
+    </Metadata>
+  </PAMRasterBand>
+</PAMDataset>

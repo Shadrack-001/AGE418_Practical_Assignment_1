@@ -1,0 +1,11 @@
+district,indicator,rain_median_mm,tmax_median_C,n_hot_dry,median_anom_hot_dry,n_cool_dry,median_anom_cool_dry,n_wet,median_anom_wet,mw_p_hot_vs_cool_dry
+Kondoa,NDVI,,,0,,0,,0,,
+Kondoa,NDMI,,,0,,0,,0,,
+Kondoa,MSI,,,0,,0,,0,,
+Kondoa,RVI,,,0,,0,,0,,
+Kondoa,VH_dB,,,0,,0,,0,,
+Bahi,NDVI,,,0,,0,,0,,
+Bahi,NDMI,,,0,,0,,0,,
+Bahi,MSI,,,0,,0,,0,,
+Bahi,RVI,,,0,,0,,0,,
+Bahi,VH_dB,,,0,,0,,0,,
