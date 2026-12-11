@@ -1,1229 +1,194 @@
-/*******************************************************************************
- AGE 418 - PRACTICAL ASSIGNMENT 1
- SECTION 1.4: SEASONAL CROPPING PATTERNS AND VEGETATION DYNAMICS
+/*****************************************************************************
+ AGE 418 | Practical Assignment 1 | Section 1.4
+ Seasonal cropping pattern and vegetation dynamics (Sentinel-2 + Sentinel-1)
 
- Study Area: Kondoa and Bahi Districts, Dodoma Region, Tanzania
- Analysis Period: 2016-2026
+ Step 1  Test whether the rainfall regime is unimodal or bimodal (CHIRPS 1991-2020)
+         BEFORE choosing the cropping seasons (do not force Masika/Vuli).
+ Step 2  Monthly NDVI / EVI2 / SAVI (S2) and VH_dB / RVI (S1) district series.
+ Step 3  Phenology per season (season Y = Oct Y to Jul Y+1): emergence, peak, decline.
+ Step 4  Spatial: seasonal-peak NDVI, inter-seasonal CV and trend maps, ward table.
+*****************************************************************************/
 
- DATASETS:
- 1. Sentinel-2 L1C (2016-2018)
- 2. Sentinel-2 L2A (2019-2026)
- 3. Sentinel-1 GRD
- 4. CHIRPS Daily Rainfall
- 5. ESA WorldCover Cropland Mask
-
- OUTPUT:
- - Seasonal vegetation and rainfall statistics
- - Seasonal vegetation charts
- - Monthly rainfall climatology
- - Seasonal vegetation maps
- - Sentinel-1 radar maps
- - CSV and GeoTIFF exports
-*******************************************************************************/
-
-// ============================================================================
-// 1. GENERAL SETTINGS
-// ============================================================================
-
-var PROJECT = 'ultra-reflector-516009-c6';
-
-var NATIONAL_WARDS =
-    'projects/ultra-reflector-516009-c6/assets/en-1714652282-TANZANIA_2022PHC_WARD_SHAPEFILES';
-
-var START = '2016-01-01';
-var END = '2027-01-01';
-
-var L2A_START = '2019-01-01';
-
-var YEARS = [
-  2016, 2017, 2018, 2019, 2020, 2021,
-  2022, 2023, 2024, 2025, 2026
-];
-
+var WARDS_ASSET = 'projects/ultra-reflector-516009-c6/assets/en-1714652282-TANZANIA_2022PHC_WARD_SHAPEFILES';
 var DISTRICT_NAMES = ['Kondoa', 'Bahi'];
+var S2_START = '2019-01-01';
+var END = '2026-12-01';
+var FIRST_SEASON = 2019, LAST_SEASON = 2025;   // season 2025 = Oct 2025 - Jul 2026 (last complete one)
 
-var MAP_YEAR = 2025;
+var wards = ee.FeatureCollection(WARDS_ASSET)
+  .filter(ee.Filter.eq('reg_name', 'Dodoma')).filter(ee.Filter.inList('dist_name', DISTRICT_NAMES));
+var districts = ee.FeatureCollection(DISTRICT_NAMES.map(function (n) {
+  return ee.Feature(wards.filter(ee.Filter.eq('dist_name', n)).geometry().dissolve(100), {district: n});
+}));
+var roi = districts.geometry();
+var cropland = ee.Image('ESA/WorldCover/v200/2021').eq(40).selfMask();
+Map.setOptions('SATELLITE'); Map.centerObject(roi, 8);
 
-var STATS_SCALE = 200;
-var EXPORT_SCALE = 20;
+// ---------------- STEP 1: unimodal or bimodal? (CHIRPS climatology) --------
+var chirps = ee.ImageCollection('UCSB-CHG/CHIRPS/DAILY').select('precipitation');
+var climRows = ee.FeatureCollection(ee.List.sequence(1, 12).map(function (m) {
+  var img = chirps.filterDate('1991-01-01', '2021-01-01')
+    .filter(ee.Filter.calendarRange(m, m, 'month')).sum().divide(30).rename('rain');
+  return img.reduceRegions({collection: districts, reducer: ee.Reducer.mean(), scale: 5566})
+    .map(function (f) { return f.set('month', m).setGeometry(null); });
+})).flatten();
 
-var DRIVE_FOLDER = 'AGE418_1.4_Seasonal_Dynamics';
-
-var CS_THRESHOLD = 0.60;
-var MAX_SCENE_CLOUD = 80;
-
-// Set this to the same orbit used in your Section 1.2 analysis.
-var ORBIT_PASS = 'DESCENDING';
-
-// ============================================================================
-// 2. STUDY AREA AND DISTRICT BOUNDARIES
-// ============================================================================
-
-var wards = ee.FeatureCollection(NATIONAL_WARDS)
-  .filter(ee.Filter.eq('reg_name', 'Dodoma'))
-  .filter(ee.Filter.inList('dist_name', DISTRICT_NAMES))
-  .map(function(f) {
-    return ee.Feature(f.geometry(), {
-      DISTRICT: f.get('dist_name'),
-      WARD: f.get('ward_name'),
-      COUNCIL_SW: f.get('counc_name')
-    });
+climRows.evaluate(function (fc) {
+  var byD = {};
+  fc.features.forEach(function (f) {
+    var p = f.properties; (byD[p.district] = byD[p.district] || [])[p.month - 1] = p.mean;
   });
+  var table = [['Month'].concat(DISTRICT_NAMES)];
+  for (var m = 0; m < 12; m++) table.push([m + 1].concat(DISTRICT_NAMES.map(function (d) { return byD[d][m]; })));
+  print(ui.Chart(table, 'ColumnChart', {title: 'CHIRPS mean monthly rainfall 1991-2020 (mm)', hAxis: {title: 'Month'}}));
+  DISTRICT_NAMES.forEach(function (d) {
+    var r = byD[d];
+    var sum = function (a) { return a.reduce(function (s, v) { return s + v; }, 0); };
+    var ond = r[9] + r[10] + r[11], mam = r[2] + r[3] + r[4], ndjfma = sum([r[10], r[11], r[0], r[1], r[2], r[3]]);
+    var total = sum(r);
+    var peaks = 0;
+    for (var i = 0; i < 12; i++) if (r[i] > r[(i + 11) % 12] && r[i] > r[(i + 1) % 12] && r[i] > total / 12) peaks++;
+    print(d + ': annual ' + total.toFixed(0) + ' mm | Nov-Apr ' + (100 * ndjfma / total).toFixed(0) +
+      '% | Oct-Dec ' + ond.toFixed(0) + ' mm | Mar-May ' + mam.toFixed(0) + ' mm | local maxima above mean: ' + peaks);
+    print('  -> ' + (peaks <= 1 ? 'UNIMODAL: one rainy season (Msimu)' : 'possible BIMODAL pattern, inspect chart'));
+  });
+});
 
-// Combine ward boundaries into district boundaries.
-var districts = ee.FeatureCollection(
-  DISTRICT_NAMES.map(function(name) {
+// ---------------- STEP 2: monthly optical and radar series -----------------
+var BANDS = ['B2', 'B3', 'B4', 'B8', 'B11'];
+var s2 = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED').filterBounds(roi).filterDate(S2_START, END)
+  .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 70))
+  .map(function (img) {
+    var s = img.select('SCL');
+    var ok = s.eq(4).or(s.eq(5)).or(s.eq(6)).or(s.eq(7));
+    return img.select(BANDS).divide(10000).updateMask(ok).copyProperties(img, ['system:time_start']);
+  });
+var blank = ee.Image.constant(ee.List.repeat(0, BANDS.length)).rename(BANDS).updateMask(ee.Image(0));
+var NM = ee.Date(END).difference(ee.Date(S2_START), 'month').round();
 
-    var selectedWards = wards.filter(
-      ee.Filter.eq('DISTRICT', name)
-    );
+var optical = ee.ImageCollection(ee.List.sequence(0, NM.subtract(1)).map(function (k) {
+  var t0 = ee.Date(S2_START).advance(k, 'month');
+  var sub = s2.filterDate(t0, t0.advance(1, 'month'));
+  var i = ee.Image(ee.Algorithms.If(sub.size().gt(0), sub.median(), blank));
+  var ndvi = i.normalizedDifference(['B8', 'B4']).rename('NDVI');
+  var evi2 = i.expression('2.5*(N-R)/(N+2.4*R+1)', {N: i.select('B8'), R: i.select('B4')}).rename('EVI2');
+  var savi = i.expression('1.5*(N-R)/(N+R+0.5)', {N: i.select('B8'), R: i.select('B4')}).rename('SAVI');
+  return ee.Image.cat([ndvi, evi2, savi]).updateMask(cropland).set('system:time_start', t0.millis());
+}));
 
-    return ee.Feature(
-      selectedWards.geometry().dissolve(1),
-      {DISTRICT: name}
-    );
+var s1raw = ee.ImageCollection('COPERNICUS/S1_GRD').filterBounds(roi).filterDate(S2_START, END)
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.eq('transmitterReceiverPolarisation', ['VV', 'VH']));
+var PASS = ee.String(ee.Algorithms.If(
+  s1raw.filter(ee.Filter.eq('orbitProperties_pass', 'ASCENDING')).size().gte(
+    s1raw.filter(ee.Filter.eq('orbitProperties_pass', 'DESCENDING')).size()), 'ASCENDING', 'DESCENDING'));
+var s1lin = s1raw.filter(ee.Filter.eq('orbitProperties_pass', PASS)).map(function (i) {
+  return ee.Image(10).pow(i.select(['VV', 'VH']).divide(10)).rename(['VV', 'VH']).copyProperties(i, ['system:time_start']);
+});
+var sblank = ee.Image.constant([0, 0]).rename(['VV', 'VH']).updateMask(ee.Image(0));
+var radar = ee.ImageCollection(ee.List.sequence(0, NM.subtract(1)).map(function (k) {
+  var t0 = ee.Date(S2_START).advance(k, 'month');
+  var sub = s1lin.filterDate(t0, t0.advance(1, 'month'));
+  var f = ee.Image(ee.Algorithms.If(sub.size().gt(0), sub.median(), sblank)).focalMedian(30, 'circle', 'meters');
+  return ee.Image.cat([f.select('VH').log10().multiply(10).rename('VH_dB'),
+    f.select('VH').multiply(4).divide(f.select('VV').add(f.select('VH'))).rename('RVI')])
+    .updateMask(cropland).set('system:time_start', t0.millis());
+}));
 
-  })
-);
+function tableOf(col) {
+  return col.map(function (img) {
+    var d = ee.Date(img.get('system:time_start'));
+    return img.reduceRegions({collection: districts, reducer: ee.Reducer.mean(), scale: 500, tileScale: 4})
+      .map(function (f) { return f.set('date', d.format('YYYY-MM')).setGeometry(null); });
+  }).flatten();
+}
+var optRows = tableOf(optical), radRows = tableOf(radar);
 
-var studyArea = districts.geometry();
+['NDVI', 'EVI2', 'SAVI'].forEach(function (n) {
+  print(ui.Chart.feature.groups(optRows, 'date', n, 'district').setChartType('LineChart')
+    .setOptions({title: 'Monthly ' + n + ' (cropland)', lineWidth: 1.5, hAxis: {slantedText: true}}));
+});
+['VH_dB', 'RVI'].forEach(function (n) {
+  print(ui.Chart.feature.groups(radRows, 'date', n, 'district').setChartType('LineChart')
+    .setOptions({title: 'Monthly Sentinel-1 ' + n + ' (cropland)', lineWidth: 1.5, hAxis: {slantedText: true}}));
+});
 
-var bbox = studyArea.bounds(1);
-
-var distGeom = {
-  Kondoa: districts.filter(
-    ee.Filter.eq('DISTRICT', 'Kondoa')
-  ).geometry(),
-
-  Bahi: districts.filter(
-    ee.Filter.eq('DISTRICT', 'Bahi')
-  ).geometry()
-};
-
-Map.centerObject(districts, 8);
-
-Map.addLayer(
-  districts.style({
-    color: 'red',
-    fillColor: '00000000',
-    width: 2
-  }),
-  {},
-  'Study Districts'
-);
-
-print('Study districts:', districts);
-print('Study area:', studyArea);
-
-// ============================================================================
-// 3. CROPLAND MASK
-// ============================================================================
-
-var worldCover = ee.ImageCollection(
-  'ESA/WorldCover/v200'
-).first().select('Map');
-
-var cropMask = worldCover.eq(40);
-
-Map.addLayer(
-  cropMask.selfMask().clip(studyArea),
-  {palette: ['yellow']},
-  'ESA WorldCover Cropland',
-  false
-);
-
-// ============================================================================
-// 4. SEASONAL PERIODS
-// ============================================================================
-
-// These are candidate seasonal windows.
-// Rainfall analysis is required before confirming their local applicability.
-
-var SEASONS = [
-  {
-    id: 'Vuli',
-    label: 'Vuli (October-December)',
-    startMonth: 10,
-    duration: 3
-  },
-  {
-    id: 'Masika',
-    label: 'Masika (March-May)',
-    startMonth: 3,
-    duration: 3
-  },
-  {
-    id: 'Msimu',
-    label: 'Msimu (November-April)',
-    startMonth: 11,
-    duration: 6
+// ---------------- STEP 3: phenology metrics (client side) ------------------
+function seriesFor(fc, district, key) {
+  return fc.features.map(function (f) { return f.properties; })
+    .filter(function (p) { return p.district === district && p[key] !== undefined && p[key] !== null; })
+    .sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+}
+function phenology(series, key, label, district) {
+  for (var y = FIRST_SEASON; y <= LAST_SEASON; y++) {
+    var win = series.filter(function (r) {
+      var yy = +r.date.slice(0, 4), mm = +r.date.slice(5, 7);
+      return (yy === y && mm >= 10) || (yy === y + 1 && mm <= 7);
+    });
+    if (win.length < 8) { print(district + ' ' + label + ' season ' + y + '/' + (y + 1) + ': too few valid months'); continue; }
+    var vals = win.map(function (r) { return r[key]; });
+    var pk = vals.indexOf(Math.max.apply(null, vals));
+    var base = Math.min.apply(null, vals), amp = vals[pk] - base;
+    var em = -1, dec = -1;
+    for (var i = 0; i <= pk; i++) if (vals[i] >= base + 0.2 * amp) { em = i; break; }
+    for (var j = pk + 1; j < vals.length; j++) if (vals[j] <= vals[pk] - 0.5 * amp) { dec = j; break; }
+    print(district + ' | ' + label + ' | ' + y + '/' + (y + 1) +
+      ' | emergence ' + (em >= 0 ? win[em].date : 'n/a') +
+      ' | peak ' + win[pk].date + ' (' + vals[pk].toFixed(2) + ')' +
+      ' | decline ' + (dec >= 0 ? win[dec].date : 'n/a') + ' | amplitude ' + amp.toFixed(2));
   }
-];
-
-print('Candidate seasonal periods:', SEASONS);
-
-// ============================================================================
-// 5. SENTINEL-2 IMAGE COLLECTIONS
-// ============================================================================
-
-var S2_BANDS = [
-  'B1', 'B2', 'B3', 'B4', 'B5', 'B6',
-  'B7', 'B8', 'B8A', 'B11', 'B12'
-];
-
-var l1c = ee.ImageCollection(
-  'COPERNICUS/S2_HARMONIZED'
-).filterBounds(bbox);
-
-var l2a = ee.ImageCollection(
-  'COPERNICUS/S2_SR_HARMONIZED'
-).filterBounds(bbox);
-
-var cloudScore = ee.ImageCollection(
-  'GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED'
-);
-
-// Apply Cloud Score+.
-function applyCloudScore(collection) {
-
-  return collection
-    .filter(
-      ee.Filter.lte(
-        'CLOUDY_PIXEL_PERCENTAGE',
-        MAX_SCENE_CLOUD
-      )
-    )
-    .linkCollection(cloudScore, ['cs_cdf'])
-    .filter(
-      ee.Filter.listContains(
-        'system:band_names',
-        'cs_cdf'
-      )
-    );
 }
-
-// Level-1C masking.
-function maskL1C(image) {
-
-  var clear = image.select('cs_cdf')
-    .gte(CS_THRESHOLD);
-
-  return image.select(S2_BANDS)
-    .divide(10000)
-    .updateMask(clear)
-    .copyProperties(image, ['system:time_start']);
-}
-
-// Level-2A masking.
-function maskL2A(image) {
-
-  var scl = image.select('SCL');
-
-  var sclMask = scl.neq(0)
-    .and(scl.neq(1))
-    .and(scl.neq(3))
-    .and(scl.neq(8))
-    .and(scl.neq(9))
-    .and(scl.neq(10));
-
-  var clear = image.select('cs_cdf')
-    .gte(CS_THRESHOLD)
-    .and(sclMask);
-
-  return image.select(S2_BANDS)
-    .divide(10000)
-    .updateMask(clear)
-    .copyProperties(image, ['system:time_start']);
-}
-
-// Select the appropriate Sentinel-2 product.
-function getS2Scenes(start, end) {
-
-  var year = ee.Date(start).get('year');
-
-  var collectionL1C = applyCloudScore(
-    l1c.filterDate(start, end)
-  ).map(maskL1C);
-
-  var collectionL2A = applyCloudScore(
-    l2a.filterDate(start, end)
-  ).map(maskL2A);
-
-  return ee.ImageCollection(
-    ee.Algorithms.If(
-      year.lt(2019),
-      collectionL1C,
-      collectionL2A
-    )
-  );
-}
-
-// ============================================================================
-// 6. SENTINEL-2 VEGETATION INDICES
-// ============================================================================
-
-var OPTICAL_INDICES = [
-  'NDVI', 'EVI', 'EVI2', 'GNDVI',
-  'SAVI', 'MSAVI2', 'OSAVI',
-  'NDMI', 'NDRE', 'NIRv'
-];
-
-function calculateIndices(image) {
-
-  var blue = image.select('B2');
-  var green = image.select('B3');
-  var red = image.select('B4');
-  var redEdge = image.select('B5');
-  var nir = image.select('B8');
-  var nirNarrow = image.select('B8A');
-  var swir = image.select('B11');
-
-  var ndvi = nir.subtract(red)
-    .divide(nir.add(red))
-    .rename('NDVI');
-
-  var evi = nir.subtract(red)
-    .multiply(2.5)
-    .divide(
-      nir.add(red.multiply(6))
-        .subtract(blue.multiply(7.5))
-        .add(1)
-    )
-    .clamp(-1, 1.5)
-    .rename('EVI');
-
-  var evi2 = nir.subtract(red)
-    .multiply(2.5)
-    .divide(
-      nir.add(red.multiply(2.4)).add(1)
-    )
-    .clamp(-1, 1.5)
-    .rename('EVI2');
-
-  var gndvi = nir.subtract(green)
-    .divide(nir.add(green))
-    .rename('GNDVI');
-
-  var savi = nir.subtract(red)
-    .multiply(1.5)
-    .divide(nir.add(red).add(0.5))
-    .rename('SAVI');
-
-  var t = nir.multiply(2).add(1);
-
-  var msavi2 = t.subtract(
-    t.pow(2)
-      .subtract(nir.subtract(red).multiply(8))
-      .max(0)
-      .sqrt()
-  )
-  .divide(2)
-  .rename('MSAVI2');
-
-  var osavi = nir.subtract(red)
-    .divide(nir.add(red).add(0.16))
-    .rename('OSAVI');
-
-  var ndmi = nir.subtract(swir)
-    .divide(nir.add(swir))
-    .rename('NDMI');
-
-  var ndre = nirNarrow.subtract(redEdge)
-    .divide(nirNarrow.add(redEdge))
-    .rename('NDRE');
-
-  var nirv = ndvi.multiply(nir)
-    .rename('NIRv');
-
-  return ee.Image.cat([
-    ndvi, evi, evi2, gndvi, savi,
-    msavi2, osavi, ndmi, ndre, nirv
-  ]);
-}
-
-// Masked fallback for periods with no valid observations.
-var emptyS2 = ee.Image.constant(
-  S2_BANDS.map(function() { return 0; })
-).rename(S2_BANDS)
- .updateMask(ee.Image.constant(0));
-
-// Generate seasonal Sentinel-2 composite.
-function seasonalS2(year, season) {
-
-  var start = ee.Date.fromYMD(
-    year,
-    season.startMonth,
-    1
-  );
-
-  var end = start.advance(
-    season.duration,
-    'month'
-  );
-
-  var collection = getS2Scenes(start, end);
-
-  var median = ee.Image(
-    ee.Algorithms.If(
-      collection.size().gt(0),
-      collection.median(),
-      emptyS2
-    )
-  );
-
-  return calculateIndices(median)
-    .clip(studyArea);
-}
-
-// ============================================================================
-// 7. SENTINEL-1 RADAR COLLECTION
-// ============================================================================
-
-var s1All = ee.ImageCollection(
-  'COPERNICUS/S1_GRD'
-)
-.filterBounds(bbox)
-.filterDate(START, END)
-.filter(
-  ee.Filter.eq('instrumentMode', 'IW')
-)
-.filter(
-  ee.Filter.eq('resolution_meters', 10)
-)
-.filter(
-  ee.Filter.listContains(
-    'transmitterReceiverPolarisation',
-    'VV'
-  )
-)
-.filter(
-  ee.Filter.listContains(
-    'transmitterReceiverPolarisation',
-    'VH'
-  )
-);
-
-var s1 = s1All.filter(
-  ee.Filter.eq('orbitProperties_pass', ORBIT_PASS)
-);
-
-print('Sentinel-1 selected orbit:', ORBIT_PASS);
-print('Sentinel-1 image count:', s1.size());
-
-// Convert dB to linear power.
-function toLinear(db) {
-  return db.multiply(Math.LN10 / 10).exp();
-}
-
-// Convert linear power to dB.
-function toDb(linear) {
-  return linear.log10().multiply(10);
-}
-
-// Preprocess Sentinel-1 and reduce speckle using a median filter.
-function preprocessS1(image) {
-
-  var db = image.select(['VV', 'VH']);
-
-  var valid = db.select('VV').gt(-30)
-    .and(db.select('VH').gt(-35));
-
-  var angle = image.select('angle')
-    .multiply(Math.PI / 180);
-
-  var gamma0 = toLinear(db)
-    .divide(angle.cos());
-
-  var filtered = gamma0.focalMedian({
-    radius: 2,
-    units: 'pixels'
+optRows.evaluate(function (fc) {
+  DISTRICT_NAMES.forEach(function (d) {
+    phenology(seriesFor(fc, d, 'NDVI'), 'NDVI', 'NDVI', d);
+    // compare the two candidate frameworks
+    var s = seriesFor(fc, d, 'NDVI');
+    var avg = function (months) {
+      var v = s.filter(function (r) { return months.indexOf(+r.date.slice(5, 7)) >= 0; }).map(function (r) { return r.NDVI; });
+      return v.reduce(function (a, b) { return a + b; }, 0) / v.length;
+    };
+    print(d + ': mean NDVI Oct-Dec (Vuli-like) ' + avg([10, 11, 12]).toFixed(2) +
+      ' | Mar-May (Masika-like) ' + avg([3, 4, 5]).toFixed(2) +
+      ' | Jan-Mar (Msimu peak) ' + avg([1, 2, 3]).toFixed(2) + ' | Aug-Sep (dry) ' + avg([8, 9]).toFixed(2));
   });
-
-  return filtered.updateMask(valid)
-    .copyProperties(image, ['system:time_start']);
-}
-
-// Calculate radar indicators from linear backscatter.
-function calculateRadar(linearImage) {
-
-  var vv = linearImage.select('VV');
-  var vh = linearImage.select('VH');
-
-  var vvDb = toDb(vv).rename('VV_dB');
-  var vhDb = toDb(vh).rename('VH_dB');
-
-  var ratio = vv.divide(vh)
-    .rename('VVVH_ratio');
-
-  var reverseRatio = vh.divide(vv)
-    .rename('VHVV_ratio');
-
-  var rvi = vh.multiply(4)
-    .divide(vv.add(vh))
-    .rename('RVI');
-
-  return ee.Image.cat([
-    vvDb,
-    vhDb,
-    ratio,
-    reverseRatio,
-    rvi
-  ]);
-}
-
-var s1Processed = s1.map(preprocessS1);
-
-var emptyS1 = ee.Image.constant([0, 0])
-  .rename(['VV', 'VH'])
-  .updateMask(ee.Image.constant(0));
-
-// Generate seasonal Sentinel-1 composite.
-function seasonalS1(year, season) {
-
-  var start = ee.Date.fromYMD(
-    year,
-    season.startMonth,
-    1
-  );
-
-  var end = start.advance(
-    season.duration,
-    'month'
-  );
-
-  var collection = s1Processed.filterDate(
-    start,
-    end
-  );
-
-  var meanImage = ee.Image(
-    ee.Algorithms.If(
-      collection.size().gt(0),
-      collection.mean(),
-      emptyS1
-    )
-  );
-
-  return calculateRadar(meanImage)
-    .clip(studyArea);
-}
-
-// ============================================================================
-// 8. CHIRPS RAINFALL DATA
-// ============================================================================
-
-var chirps = ee.ImageCollection(
-  'UCSB-CHG/CHIRPS/DAILY'
-)
-.filterBounds(bbox)
-.filterDate(START, END)
-.select('precipitation');
-
-// Generate seasonal rainfall totals.
-function seasonalRainfall(year, season) {
-
-  var start = ee.Date.fromYMD(
-    year,
-    season.startMonth,
-    1
-  );
-
-  var end = start.advance(
-    season.duration,
-    'month'
-  );
-
-  return chirps.filterDate(start, end)
-    .sum()
-    .rename('Rainfall_mm')
-    .clip(studyArea);
-}
-
-// ============================================================================
-// 9. SEASONAL STATISTICS FOR EVERY YEAR AND DISTRICT
-// ============================================================================
-
-var seasonalFeatures = [];
-
-YEARS.forEach(function(year) {
-
-  SEASONS.forEach(function(season) {
-
-    var optical = seasonalS2(year, season);
-
-    var radar = seasonalS1(year, season);
-
-    var rainfall = seasonalRainfall(year, season);
-
-    var opticalCount = getS2Scenes(
-      ee.Date.fromYMD(year, season.startMonth, 1),
-      ee.Date.fromYMD(year, season.startMonth, 1)
-        .advance(season.duration, 'month')
-    ).size();
-
-    var radarCount = s1Processed.filterDate(
-      ee.Date.fromYMD(year, season.startMonth, 1),
-      ee.Date.fromYMD(year, season.startMonth, 1)
-        .advance(season.duration, 'month')
-    ).size();
-
-    DISTRICT_NAMES.forEach(function(name) {
-
-      var opticalStats = optical
-        .updateMask(cropMask)
-        .reduceRegion({
-          reducer: ee.Reducer.mean(),
-          geometry: distGeom[name],
-          scale: STATS_SCALE,
-          maxPixels: 1e10,
-          tileScale: 8
-        });
-
-      var radarStats = radar
-        .updateMask(cropMask)
-        .reduceRegion({
-          reducer: ee.Reducer.mean(),
-          geometry: distGeom[name],
-          scale: STATS_SCALE,
-          maxPixels: 1e10,
-          tileScale: 8
-        });
-
-      var rainfallStats = rainfall.reduceRegion({
-        reducer: ee.Reducer.mean(),
-        geometry: distGeom[name],
-        scale: 5000,
-        maxPixels: 1e10,
-        tileScale: 8
-      });
-
-      var properties = ee.Dictionary(opticalStats)
-        .combine(radarStats, true)
-        .combine(rainfallStats, true);
-
-      var feature = ee.Feature(
-        null,
-        properties
-      ).set({
-        year: year,
-        year_label: String(year),
-        district: name,
-        season: season.id,
-        season_label: season.label,
-        s2_scene_count: opticalCount,
-        s1_scene_count: radarCount,
-        sentinel2_product: year < 2019 ? 'L1C' : 'L2A',
-        completeness: year === 2026 ? 'Incomplete year' : 'Yearly period'
-      });
-
-      seasonalFeatures.push(feature);
-
-    });
-
-  });
-
+});
+radRows.evaluate(function (fc) {
+  DISTRICT_NAMES.forEach(function (d) { phenology(seriesFor(fc, d, 'VH_dB'), 'VH_dB', 'S1 VH_dB', d); });
 });
 
-var seasonalTable = ee.FeatureCollection(
-  seasonalFeatures
-);
-
-print(
-  'SECTION 1.4 - Seasonal vegetation, radar and rainfall statistics:',
-  seasonalTable
-);
-
-print(
-  'Seasonal table preview:',
-  seasonalTable.limit(10)
-);
-
-// ============================================================================
-// 10. SEASONAL VEGETATION CHARTS
-// ============================================================================
-
-var chartIndices = [
-  'NDVI',
-  'EVI',
-  'SAVI',
-  'NDMI'
-];
-
-DISTRICT_NAMES.forEach(function(name) {
-
-  var districtData = seasonalTable.filter(
-    ee.Filter.eq('district', name)
-  );
-
-  chartIndices.forEach(function(indexName) {
-
-    var chart = ui.Chart.feature.groups(
-      districtData,
-      'year_label',
-      indexName,
-      'season'
-    )
-    .setChartType('LineChart')
-    .setOptions({
-
-      title: name + ': Seasonal ' + indexName +
-        ' Dynamics (2016-2026)',
-
-      hAxis: {
-        title: 'Year',
-        slantedText: true
-      },
-
-      vAxis: {
-        title: indexName,
-        viewWindow: {min: -0.5, max: 1}
-      },
-
-      lineWidth: 2,
-      pointSize: 4,
-
-      legend: {
-        position: 'bottom'
-      }
-
-    });
-
-    print(chart);
-
-  });
-
-});
-
-// ============================================================================
-// 11. SENTINEL-1 RADAR VEGETATION CHART
-// ============================================================================
-
-DISTRICT_NAMES.forEach(function(name) {
-
-  var districtData = seasonalTable.filter(
-    ee.Filter.eq('district', name)
-  );
-
-  var radarChart = ui.Chart.feature.groups(
-    districtData,
-    'year_label',
-    'RVI',
-    'season'
-  )
-  .setChartType('LineChart')
-  .setOptions({
-
-    title: name + ': Seasonal Sentinel-1 RVI Dynamics',
-
-    hAxis: {
-      title: 'Year'
-    },
-
-    vAxis: {
-      title: 'Radar Vegetation Index (RVI)'
-    },
-
-    lineWidth: 2,
-    pointSize: 4,
-    legend: {
-      position: 'bottom'
-    }
-
-  });
-
-  print(radarChart);
-
-});
-
-// ============================================================================
-// 12. SEASONAL RAINFALL CHARTS
-// ============================================================================
-
-DISTRICT_NAMES.forEach(function(name) {
-
-  var districtData = seasonalTable.filter(
-    ee.Filter.eq('district', name)
-  );
-
-  var rainChart = ui.Chart.feature.groups(
-    districtData,
-    'year_label',
-    'Rainfall_mm',
-    'season'
-  )
-  .setChartType('LineChart')
-  .setOptions({
-
-    title: name + ': Seasonal Rainfall Variability (2016-2026)',
-
-    hAxis: {
-      title: 'Year'
-    },
-
-    vAxis: {
-      title: 'Mean Seasonal Rainfall (mm)'
-    },
-
-    lineWidth: 2,
-    pointSize: 4,
-    legend: {
-      position: 'bottom'
-    }
-
-  });
-
-  print(rainChart);
-
-});
-
-// ============================================================================
-// 13. MONTHLY RAINFALL CLIMATOLOGY (2016-2025)
-// ============================================================================
-
-// Calculate average monthly rainfall totals over complete years.
-var climatologyYears = ee.List.sequence(2016, 2025);
-
-var rainfallClimatology = ee.ImageCollection.fromImages(
-  ee.List.sequence(1, 12).map(function(month) {
-
-    var yearlyMonthlyRainfall = ee.ImageCollection.fromImages(
-      climatologyYears.map(function(year) {
-
-        var start = ee.Date.fromYMD(year, month, 1);
-
-        var end = start.advance(1, 'month');
-
-        return chirps.filterDate(start, end)
-          .sum()
-          .rename('Rainfall_mm');
-
-      })
-    );
-
-    var meanRainfall = yearlyMonthlyRainfall.mean();
-
-    var chartDate = ee.Date.fromYMD(2000, month, 1);
-
-    return meanRainfall.set({
-      month: month,
-      'system:time_start': chartDate.millis()
-    });
-
-  })
-);
-
-var rainfallChart = ui.Chart.image.series({
-  imageCollection: rainfallClimatology,
-  region: studyArea,
-  reducer: ee.Reducer.mean(),
-  scale: 5000,
-  xProperty: 'system:time_start'
-})
-.setOptions({
-
-  title: 'Mean Monthly Rainfall Climatology (2016-2025)',
-
-  hAxis: {
-    title: 'Month'
-  },
-
-  vAxis: {
-    title: 'Mean Rainfall (mm)'
-  },
-
-  lineWidth: 2,
-  pointSize: 4
-
-});
-
-print('MONTHLY RAINFALL CLIMATOLOGY');
-print(rainfallChart);
-
-// ============================================================================
-// 14. MONTHLY VEGETATION DYNAMICS FOR MAP_YEAR
-// ============================================================================
-
-var monthlyVegetation = ee.ImageCollection.fromImages(
-  ee.List.sequence(1, 12).map(function(month) {
-
-    var start = ee.Date.fromYMD(
-      MAP_YEAR,
-      month,
-      1
-    );
-
-    var end = start.advance(1, 'month');
-
-    var collection = getS2Scenes(start, end);
-
-    var median = ee.Image(
-      ee.Algorithms.If(
-        collection.size().gt(0),
-        collection.median(),
-        emptyS2
-      )
-    );
-
-    var indices = calculateIndices(median);
-
-    return indices.set({
-      month: month,
-      'system:time_start': start.millis()
-    });
-
-  })
-);
-
-DISTRICT_NAMES.forEach(function(name) {
-
-  var monthlyChart = ui.Chart.image.series({
-    imageCollection: monthlyVegetation.select([
-      'NDVI', 'EVI', 'SAVI', 'NDMI'
-    ]).map(function(image) {
-      return image.updateMask(cropMask);
-    }),
-
-    region: distGeom[name],
-
-    reducer: ee.Reducer.mean(),
-
-    scale: STATS_SCALE,
-
-    xProperty: 'system:time_start'
-
-  })
-  .setOptions({
-
-    title: name + ': Monthly Vegetation Dynamics - ' + MAP_YEAR,
-
-    hAxis: {
-      title: 'Month'
-    },
-
-    vAxis: {
-      title: 'Vegetation Index'
-    },
-
-    lineWidth: 2,
-    pointSize: 3
-
-  });
-
-  print(monthlyChart);
-
-});
-
-// ============================================================================
-// 15. SEASONAL VEGETATION MAPS
-// ============================================================================
-
-var vegetationPalette = [
-  'A6611A',
-  'DFC27D',
-  'F5F5F5',
-  '80CDC1',
-  '018571'
-];
-
-var indexVisualization = {
-  NDVI: {min: 0, max: 0.8},
-  EVI: {min: 0, max: 0.6},
-  SAVI: {min: 0, max: 0.6},
-  NDMI: {min: -0.2, max: 0.5},
-  RVI: {min: 0.2, max: 0.8}
-};
-
-// Generate the three seasonal maps for the selected year.
-SEASONS.forEach(function(season) {
-
-  var optical = seasonalS2(MAP_YEAR, season);
-
-  var radar = seasonalS1(MAP_YEAR, season);
-
-  Map.addLayer(
-    optical.select('NDVI')
-      .updateMask(cropMask),
-    {
-      min: 0,
-      max: 0.8,
-      palette: vegetationPalette
-    },
-    season.id + ' NDVI ' + MAP_YEAR,
-    false
-  );
-
-  Map.addLayer(
-    optical.select('EVI')
-      .updateMask(cropMask),
-    {
-      min: 0,
-      max: 0.6,
-      palette: vegetationPalette
-    },
-    season.id + ' EVI ' + MAP_YEAR,
-    false
-  );
-
-  Map.addLayer(
-    optical.select('SAVI')
-      .updateMask(cropMask),
-    {
-      min: 0,
-      max: 0.6,
-      palette: vegetationPalette
-    },
-    season.id + ' SAVI ' + MAP_YEAR,
-    false
-  );
-
-  Map.addLayer(
-    radar.select('RVI')
-      .updateMask(cropMask),
-    {
-      min: 0.2,
-      max: 0.8,
-      palette: vegetationPalette
-    },
-    season.id + ' Sentinel-1 RVI ' + MAP_YEAR,
-    false
-  );
-
-});
-
-// ============================================================================
-// 16. SEASONAL NDVI DIFFERENCE MAP
-// ============================================================================
-
-var vuliNDVI = seasonalS2(
-  MAP_YEAR,
-  SEASONS[0]
-).select('NDVI');
-
-var masikaNDVI = seasonalS2(
-  MAP_YEAR,
-  SEASONS[1]
-).select('NDVI');
-
-var seasonalDifference = masikaNDVI
-  .subtract(vuliNDVI)
-  .rename('NDVI_Difference');
-
-Map.addLayer(
-  seasonalDifference.updateMask(cropMask),
-  {
-    min: -0.4,
-    max: 0.4,
-    palette: [
-      'B2182B',
-      'F4A582',
-      'F7F7F7',
-      '92C5DE',
-      '2166AC'
-    ]
-  },
-  'Masika minus Vuli NDVI ' + MAP_YEAR,
-  false
-);
-
-// ============================================================================
-// 17. EXPORT SEASONAL STATISTICS AS CSV
-// ============================================================================
-
-Export.table.toDrive({
-
-  collection: seasonalTable,
-
-  description:
-    'AGE418_Section_1_4_Seasonal_Statistics_2016_2026',
-
-  folder: DRIVE_FOLDER,
-
-  fileNamePrefix:
-    'T1_4_Seasonal_Vegetation_Radar_Rainfall_2016_2026',
-
-  fileFormat: 'CSV'
-
-});
-
-// ============================================================================
-// 18. EXPORT SEASONAL VEGETATION MAPS AS GEOTIFF
-// ============================================================================
-
-var EXPORT_INDICES = [
-  'NDVI',
-  'EVI',
-  'SAVI',
-  'NDMI'
-];
-
-SEASONS.forEach(function(season) {
-
-  var optical = seasonalS2(MAP_YEAR, season);
-
-  EXPORT_INDICES.forEach(function(indexName) {
-
-    var image = optical.select(indexName)
-      .clip(studyArea)
-      .updateMask(cropMask);
-
-    Export.image.toDrive({
-
-      image: image,
-
-      description:
-        'S14_' + indexName + '_' + season.id + '_' + MAP_YEAR,
-
-      folder: DRIVE_FOLDER,
-
-      fileNamePrefix:
-        indexName + '_' + season.id + '_' + MAP_YEAR,
-
-      region: studyArea,
-
-      scale: EXPORT_SCALE,
-
-      crs: 'EPSG:21036',
-
-      maxPixels: 1e13
-
-    });
-
-  });
-
-});
-
-// ============================================================================
-// 19. EXPORT SENTINEL-1 SEASONAL RVI MAPS
-// ============================================================================
-
-SEASONS.forEach(function(season) {
-
-  var radar = seasonalS1(MAP_YEAR, season);
-
-  Export.image.toDrive({
-
-    image: radar.select('RVI')
-      .clip(studyArea)
-      .updateMask(cropMask),
-
-    description:
-      'S14_RVI_' + season.id + '_' + MAP_YEAR,
-
-    folder: DRIVE_FOLDER,
-
-    fileNamePrefix:
-      'RVI_' + season.id + '_' + MAP_YEAR,
-
-    region: studyArea,
-
-    scale: EXPORT_SCALE,
-
-    crs: 'EPSG:21036',
-
-    maxPixels: 1e13
-
-  });
-
-});
-
-// ============================================================================
-// 20. EXPORT LONG-TERM SEASONAL NDVI MAPS (2016-2025)
-// ============================================================================
-
-var COMPLETE_YEARS = [
-  2016, 2017, 2018, 2019, 2020,
-  2021, 2022, 2023, 2024, 2025
-];
-
-SEASONS.forEach(function(season) {
-
-  var annualSeasonalImages = ee.ImageCollection.fromImages(
-    COMPLETE_YEARS.map(function(year) {
-
-      return seasonalS2(year, season)
-        .select('NDVI')
-        .set('year', year);
-
-    })
-  );
-
-  var longTermMean = annualSeasonalImages
-    .mean()
-    .rename('NDVI_Mean');
-
-  var longTermStdDev = annualSeasonalImages
-    .reduce(ee.Reducer.stdDev())
-    .rename('NDVI_StdDev');
-
-  Export.image.toDrive({
-
-    image: longTermMean.clip(studyArea)
-      .updateMask(cropMask),
-
-    description:
-      'S14_LongTerm_Mean_NDVI_' + season.id,
-
-    folder: DRIVE_FOLDER,
-
-    fileNamePrefix:
-      'LongTerm_Mean_NDVI_' + season.id + '_2016_2025',
-
-    region: studyArea,
-
-    scale: EXPORT_SCALE,
-
-    crs: 'EPSG:21036',
-
-    maxPixels: 1e13
-
-  });
-
-  Export.image.toDrive({
-
-    image: longTermStdDev.clip(studyArea)
-      .updateMask(cropMask),
-
-    description:
-      'S14_LongTerm_StdDev_NDVI_' + season.id,
-
-    folder: DRIVE_FOLDER,
-
-    fileNamePrefix:
-      'LongTerm_StdDev_NDVI_' + season.id + '_2016_2025',
-
-    region: studyArea,
-
-    scale: EXPORT_SCALE,
-
-    crs: 'EPSG:21036',
-
-    maxPixels: 1e13
-
-  });
-
-});
-
-// ============================================================================
-// 21. FINAL INFORMATION
-// ============================================================================
-
-print('================================================');
-print('SECTION 1.4 PROCESSING COMPLETED');
-print('================================================');
-
-print('Study area: Kondoa and Bahi Districts');
-print('Analysis period: 2016-2026');
-print('Optical data: Sentinel-2');
-print('Radar data: Sentinel-1 GRD');
-print('Rainfall data: CHIRPS Daily');
-print('Cropland mask: ESA WorldCover');
-
-print('Candidate seasonal periods: Vuli, Masika and Msimu');
-
-print('CSV and GeoTIFF exports are available in the Tasks tab.');
-
-print('IMPORTANT: 2026 is incomplete. Msimu 2026 also extends into 2027.');
-
-print('IMPORTANT: 2016-2018 use Sentinel-2 Level-1C, while 2019-2026 use Level-2A.');
-
-print('Check rainfall seasonality before concluding that Vuli and Masika are distinct local cropping seasons.');
+// ---------------- STEP 4: spatial behaviour among seasons ------------------
+var seasonPeak = ee.ImageCollection(ee.List.sequence(FIRST_SEASON, LAST_SEASON).map(function (y) {
+  y = ee.Number(y);
+  var s = ee.Date.fromYMD(y, 11, 1);
+  return optical.filterDate(s, s.advance(7, 'month')).select('NDVI').max()
+    .addBands(ee.Image.constant(y).float().rename('year')).set('season', y);
+}));
+var meanPeak = seasonPeak.select('NDVI').mean();
+var cvPeak = seasonPeak.select('NDVI').reduce(ee.Reducer.stdDev()).divide(meanPeak).multiply(100);
+var trend = seasonPeak.select(['year', 'NDVI']).reduce(ee.Reducer.linearFit()).select('scale');
+
+var pal = ['a6611a', 'dfc27d', 'f5f5f5', '80cdc1', '018571'];
+Map.addLayer(meanPeak.clip(roi), {min: 0.2, max: 0.7, palette: pal}, 'Mean seasonal-peak NDVI');
+Map.addLayer(cvPeak.clip(roi), {min: 5, max: 30, palette: ['ffffb2', 'fd8d3c', 'bd0026']}, 'CV of seasonal peak (%)', false);
+Map.addLayer(trend.clip(roi), {min: -0.03, max: 0.03, palette: ['b2182b', 'f7f7f7', '1a9850']}, 'Peak NDVI trend (per season)', false);
+
+// behaviour classes: 1 stable-high, 2 stable-low, 3 variable, 4 greening, 5 browning
+var cls = ee.Image(0)
+  .where(cvPeak.lt(12).and(meanPeak.gte(0.4)), 1)
+  .where(cvPeak.lt(12).and(meanPeak.lt(0.4)), 2)
+  .where(cvPeak.gte(12), 3)
+  .where(trend.gt(0.02), 4)
+  .where(trend.lt(-0.02), 5)
+  .updateMask(cropland);
+Map.addLayer(cls.clip(roi), {min: 1, max: 5, palette: ['1a9850', 'fee08b', 'fc8d59', '2166ac', 'b2182b']},
+  'Behaviour classes (1 stable-high,2 stable-low,3 variable,4 greening,5 browning)', false);
+
+var wardTable = meanPeak.rename('meanPeakNDVI').addBands(cvPeak.rename('cvPeak_pct')).addBands(trend.rename('trend'))
+  .updateMask(cropland).reduceRegions({collection: wards, reducer: ee.Reducer.mean(), scale: 500, tileScale: 4})
+  .map(function (f) { return f.set('area_km2', f.geometry().area(100).divide(1e6)); });
+print('Most variable wards (highest CV of seasonal peak NDVI):', wardTable.sort('cvPeak_pct', false).limit(10, 'cvPeak_pct', false)
+  .select(['dist_name', 'ward_name', 'meanPeakNDVI', 'cvPeak_pct', 'trend']));
+Export.table.toDrive({collection: wardTable, description: 'S1_4_ward_seasonal_stats', folder: 'AGE418_S1_4_outputs', fileFormat: 'CSV',
+  selectors: ['dist_name', 'ward_name', 'area_km2', 'meanPeakNDVI', 'cvPeak_pct', 'trend']});
+Export.table.toDrive({collection: optRows, description: 'S1_4_monthly_optical', folder: 'AGE418_S1_4_outputs', fileFormat: 'CSV'});
+Export.table.toDrive({collection: radRows, description: 'S1_4_monthly_radar', folder: 'AGE418_S1_4_outputs', fileFormat: 'CSV'});
