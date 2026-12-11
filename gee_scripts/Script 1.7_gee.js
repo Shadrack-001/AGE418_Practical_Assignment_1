@@ -53,10 +53,10 @@
 // 1. SETTINGS
 // ============================================================================
 
-var PROJECT = 'shepherd-assg-01';
-var NATIONAL_WARDS = 'projects/shepherd-assg-01/assets/tz_wards_2022_gee';
+var PROJECT = 'ultra-reflector-516009-c6';
+var NATIONAL_WARDS = 'projects/ultra-reflector-516009-c6/assets/en-1714652282-TANZANIA_2022PHC_WARD_SHAPEFILES';
 var DRIVE_FOLDER = 'AGE418_Integrated_Analysis';
-var ASSET_FOLDER = 'projects/shepherd-assg-01/assets/';
+var ASSET_FOLDER = 'projects/ultra-reflector-516009-c6/assets/';
 
 var START = '2016-01-01';
 var END = '2026-10-01';            // exclusive: data through 30 Sep 2026
